@@ -67,6 +67,11 @@ children. Queries, externally supplied snapshots, partitioned parents, stream
 mode, limits, additional filters, column overrides and discard policies are
 unsupported.
 
+An unbounded PostgreSQL numeric defaults to DECIMAL(38,9). An xmin read
+fails before forwarding a batch that would round a checked numeric value.
+Resolve the precision mismatch before retrying. Use `--schema-contract freeze`
+to reject unexpected destination schema changes.
+
 ## Progress and recovery
 
 - With no checkpoint, the first invocation merges a complete visible snapshot,

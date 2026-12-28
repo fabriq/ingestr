@@ -410,6 +410,11 @@ func (s *PostgresSource) readQuery(ctx context.Context, table string, columns []
 			if count == 0 {
 				break
 			}
+			if s.xmin != nil && s.loss.HasRounding() {
+				record.Release()
+				source.SendResult(ctx, results, source.RecordBatchResult{Err: fmt.Errorf("xmin read would lose numeric precision")})
+				return
+			}
 
 			batchNum++
 			totalRows += count

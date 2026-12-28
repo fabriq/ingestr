@@ -70,6 +70,21 @@ func (l *Loss) Add(table, column string, precision, scale int, array bool, n int
 	}
 }
 
+// HasRounding reports whether any values have been rounded since the last Report.
+func (l *Loss) HasRounding() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, count := range l.columns {
+		if count.Load() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Report prints one warning per column with rounded values and resets the counts.
 func (l *Loss) Report() {
 	if l == nil || l.immediate {
