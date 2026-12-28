@@ -264,11 +264,11 @@ func (c *IngestConfig) Validate() error {
 	if err := c.validateSourceTables(); err != nil {
 		return err
 	}
-	if c.DestTable == "" {
-		c.DestTable = c.SourceTable
-	}
 	if err := c.ValidatePostgresXmin(); err != nil {
 		return err
+	}
+	if c.DestTable == "" {
+		c.DestTable = c.SourceTable
 	}
 	if c.IntervalStart != nil && c.IntervalEnd != nil && !c.IntervalStart.Before(*c.IntervalEnd) {
 		return &ValidationError{

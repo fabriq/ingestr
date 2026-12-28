@@ -36,8 +36,8 @@ func TestXminPostgres(t *testing.T) {
 	exec("INSERT INTO public." + table + " VALUES (1, 'private', 'first')")
 
 	cfg := config.DefaultConfig()
-	cfg.SourceURI, cfg.SourceTable = uri, table
-	cfg.DestURI, cfg.DestTable = "snowflake://example/warehouse?token=redacted", "output"
+	cfg.SourceURI, cfg.SourceTable = uri, "public."+table
+	cfg.DestURI, cfg.DestTable = "snowflake://example:5432/warehouse?token=redacted", "raw.output"
 	cfg.PostgresXminState = filepath.Join(t.TempDir(), "checkpoint")
 	cfg.PrimaryKeys, cfg.SQLIncludeColumns = []string{"id"}, []string{"id", "label"}
 	cfg.IncrementalStrategy = config.StrategyMerge
@@ -54,7 +54,7 @@ func TestXminPostgres(t *testing.T) {
 		src := open()
 		run, err := src.BeginXmin(cfg)
 		require.NoError(t, err)
-		tbl, err := src.GetTable(ctx, source.TableRequest{Name: table, PrimaryKeys: cfg.PrimaryKeys, Strategy: config.StrategyMerge})
+		tbl, err := src.GetTable(ctx, source.TableRequest{Name: cfg.SourceTable, PrimaryKeys: cfg.PrimaryKeys, Strategy: config.StrategyMerge})
 		require.NoError(t, err)
 		records, err := tbl.Read(ctx, source.ReadOptions{PageSize: 1})
 		require.NoError(t, err)
@@ -81,7 +81,10 @@ func TestXminPostgres(t *testing.T) {
 	data, err := os.ReadFile(cfg.PostgresXminState)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "redacted")
-	cfg.DestURI = "snowflake://example/warehouse?token=rotated"
+	cfg.DestURI = "postgres://example:5432/warehouse"
+	_, err = open().BeginXmin(cfg)
+	require.ErrorContains(t, err, "different")
+	cfg.DestURI = "snowflake://example:5432/warehouse?token=rotated"
 	commit(read(map[int32]string{}))
 
 	slow, err := pgx.Connect(ctx, uri)

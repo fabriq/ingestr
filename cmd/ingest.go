@@ -52,7 +52,7 @@ func IngestCommand() *cli.Command {
 			},
 			&cli.StringFlag{
 				Name:  "postgres-xmin-state",
-				Usage: "Checkpoint file for a PostgreSQL xmin merge into Snowflake (requires --sql-include-columns)",
+				Usage: "Checkpoint file for a PostgreSQL xmin merge into Snowflake or PostgreSQL (requires --sql-include-columns)",
 			},
 			&cli.StringSliceFlag{
 				Name:  "sql-include-columns",

@@ -43,13 +43,23 @@ func (s *PostgresSource) BeginXmin(cfg *config.IngestConfig) (*XminRun, error) {
 		return nil, fmt.Errorf("xmin requires a fresh PostgreSQL snapshot")
 	}
 	dest, err := url.Parse(cfg.DestURI)
-	if err != nil || dest.Hostname() == "" || dest.Path == "" || dest.Path == "/" {
-		return nil, fmt.Errorf("xmin requires an explicit Snowflake account and database")
+	if err != nil {
+		return nil, fmt.Errorf("invalid xmin destination URI")
+	}
+	host, port := dest.Hostname(), dest.Port()
+	if dest.Scheme != "snowflake" {
+		normalized := *dest
+		normalized.Scheme = "postgres"
+		target, err := pgx.ParseConfig(normalized.String())
+		if err != nil {
+			return nil, fmt.Errorf("invalid PostgreSQL xmin destination configuration")
+		}
+		host, port = target.Host, strconv.Itoa(int(target.Port))
 	}
 	conn := s.pool.Config().ConnConfig
 	identity, err := json.Marshal([]any{
-		"xmin-v1", conn.Host, conn.Port, conn.Database, cfg.SourceTable,
-		dest.Host, dest.Path, dest.Query().Get("host"), dest.Query().Get("port"), cfg.DestTable,
+		"xmin-v2", conn.Host, conn.Port, conn.Database, cfg.SourceTable,
+		dest.Scheme, host, port, dest.Path, cfg.DestTable,
 		cfg.SQLIncludeColumns, cfg.PrimaryKeys, cfg.SchemaNaming, cfg.NoLoadTimestamp, cfg.NoRunID,
 	})
 	if err != nil {
@@ -155,7 +165,9 @@ func (r *XminRun) selectQuery(ctx context.Context, tx pgx.Tx, table string, colu
 			return "", 0, fmt.Errorf("unexpected xmin projection")
 		}
 	}
-	if _, err := tx.Exec(ctx, "SET LOCAL row_security = off; SET LOCAL TIME ZONE 'UTC'; LOCK TABLE ONLY "+quoteTableName(table)+" IN ACCESS SHARE MODE"); err != nil {
+	// A zero-row read holds AccessShareLock with only column-level SELECT grants.
+	probe := "SELECT " + quoteIdentifier(r.keys[0]) + " FROM ONLY " + quoteTableName(table) + " LIMIT 0"
+	if _, err := tx.Exec(ctx, "SET LOCAL row_security = off; SET LOCAL TIME ZONE 'UTC'; "+probe); err != nil {
 		return "", 0, fmt.Errorf("prepare xmin snapshot: %w", err)
 	}
 	const snapshot = `

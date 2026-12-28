@@ -4,15 +4,12 @@ package pipeline
 
 import (
 	"context"
-	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/bruin-data/ingestr/internal/config"
-	"github.com/bruin-data/ingestr/internal/registry"
-	"github.com/bruin-data/ingestr/pkg/destination"
-	"github.com/bruin-data/ingestr/pkg/destination/postgres"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -33,44 +30,56 @@ func TestXminMergeCheckpoint(t *testing.T) {
 		_, err := db.Exec(ctx, sql)
 		require.NoError(t, err)
 	}
+	reader := namespace + "_reader"
+	password := uuid.NewString()
+	exec("CREATE ROLE " + reader + " LOGIN PASSWORD '" + password + "'")
+	defer exec("DROP ROLE " + reader)
 	exec("CREATE SCHEMA " + namespace)
 	defer exec("DROP SCHEMA " + namespace + " CASCADE")
 	exec("CREATE TABLE " + namespace + ".input (id integer primary key, label text, secret text)")
 	exec("INSERT INTO " + namespace + ".input VALUES (1, 'first', 'hidden')")
 
-	// Exercise the real staging/merge pipeline against a local SQL destination.
-	previous, err := registry.Default.GetDestinationConstructor("snowflake")
+	exec("GRANT USAGE ON SCHEMA " + namespace + " TO " + reader)
+	exec("GRANT SELECT (id, label, xmin) ON " + namespace + ".input TO " + reader)
+	sourceURI, err := url.Parse(uri)
 	require.NoError(t, err)
-	defer registry.RegisterDestination([]string{"snowflake"}, previous)
-	var fail error
-	registry.RegisterDestination([]string{"snowflake"}, func() any {
-		return &xminTestDestination{PostgresDestination: postgres.NewPostgresDestination(), uri: uri, fail: fail}
-	})
+	sourceURI.User = url.UserPassword(reader, password)
+	restricted, err := pgx.Connect(ctx, sourceURI.String())
+	require.NoError(t, err)
+	defer func() { _ = restricted.Close(ctx) }()
+	_, err = restricted.Exec(ctx, "SELECT secret FROM "+namespace+".input")
+	require.ErrorContains(t, err, "permission denied")
+	var visible []string
+	require.NoError(t, restricted.QueryRow(ctx, `SELECT array_agg(column_name::text ORDER BY ordinal_position)
+		FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'input'`, namespace).Scan(&visible))
+	require.Equal(t, []string{"id", "label"}, visible)
+
 	path := filepath.Join(t.TempDir(), "checkpoint")
 	run := func() error {
 		cfg := config.DefaultConfig()
-		cfg.SourceURI, cfg.SourceTable = uri, namespace+".input"
-		cfg.DestURI, cfg.DestTable = "snowflake://example/warehouse", namespace+".output"
+		cfg.SourceURI, cfg.SourceTable = sourceURI.String(), namespace+".input"
+		cfg.DestURI, cfg.DestTable = uri, namespace+".output"
 		cfg.PostgresXminState = path
 		cfg.PrimaryKeys, cfg.SQLIncludeColumns = []string{"id"}, []string{"id", "label"}
 		cfg.IncrementalStrategy, cfg.Yes = config.StrategyMerge, true
+		cfg.NoLoadTimestamp, cfg.NoRunID = true, true
 		cfg.PageSize = 10
 		return New(cfg).Run(ctx)
 	}
-	fail = errors.New("injected merge failure")
-	require.ErrorIs(t, run(), fail)
+	exec("CREATE TABLE " + namespace + ".output (id integer primary key, label text, CONSTRAINT reject_merge CHECK (false))")
+	require.ErrorContains(t, run(), "reject_merge")
 	require.NoFileExists(t, path)
-	fail = nil
+	exec("ALTER TABLE " + namespace + ".output DROP CONSTRAINT reject_merge")
 	require.NoError(t, run())
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
 	exec("UPDATE " + namespace + ".input SET label = 'second'")
-	fail = errors.New("retry merge")
-	require.ErrorIs(t, run(), fail)
+	exec("ALTER TABLE " + namespace + ".output ADD CONSTRAINT reject_update CHECK (label <> 'second')")
+	require.ErrorContains(t, run(), "reject_update")
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
-	fail = nil
+	exec("ALTER TABLE " + namespace + ".output DROP CONSTRAINT reject_update")
 	require.NoError(t, run())
 	require.NoError(t, run())
 	var labels []string
@@ -80,21 +89,4 @@ func TestXminMergeCheckpoint(t *testing.T) {
 	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
 		WHERE table_schema = $1 AND table_name = 'output' AND column_name IN ('secret', 'xmin')`, namespace).Scan(&excluded))
 	require.Zero(t, excluded)
-}
-
-type xminTestDestination struct {
-	*postgres.PostgresDestination
-	uri  string
-	fail error
-}
-
-func (d *xminTestDestination) Connect(ctx context.Context, _ string) error {
-	return d.PostgresDestination.Connect(ctx, d.uri)
-}
-
-func (d *xminTestDestination) MergeTable(ctx context.Context, opts destination.MergeOptions) error {
-	if d.fail != nil {
-		return d.fail
-	}
-	return d.PostgresDestination.MergeTable(ctx, opts)
 }
