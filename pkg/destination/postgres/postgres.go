@@ -1234,12 +1234,12 @@ func (d *PostgresDestination) mergeTableInTx(ctx context.Context, tx pgx.Tx, opt
 		} else {
 			stagingSelect := buildMergeStagingSelect(quotedStagingTable, pkList, destQuoted, orderBy, opts.StagingPrimaryKeysUnique)
 			upsertSQL = fmt.Sprintf(
-				`INSERT INTO %s (%s) %s ON CONFLICT (%s) DO UPDATE SET %s`,
+				`INSERT INTO %s (%s) %s ON CONFLICT (%s) %s`,
 				quotedTargetTable,
 				strings.Join(destQuoted, ", "),
 				stagingSelect,
 				pkList,
-				buildConflictUpdateSet(nonPKColumns),
+				buildConflictAction(nonPKColumns),
 			)
 		}
 		config.Debug("[MERGE] Executing upsert: %s", upsertSQL)
@@ -2098,14 +2098,15 @@ func buildJoinCondition(keys []string, targetAlias, sourceAlias string) string {
 	return strings.Join(conditions, " AND ")
 }
 
-// buildConflictUpdateSet builds the SET clause for ON CONFLICT DO UPDATE.
-// Uses EXCLUDED to reference the conflicting row values.
-func buildConflictUpdateSet(columns []string) string {
+func buildConflictAction(columns []string) string {
+	if len(columns) == 0 {
+		return "DO NOTHING"
+	}
 	sets := make([]string, len(columns))
 	for i, col := range columns {
 		sets[i] = fmt.Sprintf(`%s = EXCLUDED.%s`, destination.QuoteIdentifier(col), destination.QuoteIdentifier(col))
 	}
-	return strings.Join(sets, ", ")
+	return "DO UPDATE SET " + strings.Join(sets, ", ")
 }
 
 func buildMergeStagingSelect(quotedStagingTable, pkList string, destQuoted []string, orderBy string, primaryKeysUnique bool) string {

@@ -89,4 +89,19 @@ func TestXminMergeCheckpoint(t *testing.T) {
 	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
 		WHERE table_schema = $1 AND table_name = 'output' AND column_name IN ('secret', 'xmin')`, namespace).Scan(&excluded))
 	require.Zero(t, excluded)
+
+	exec("REVOKE SELECT (label) ON " + namespace + ".input FROM " + reader)
+	keys := config.DefaultConfig()
+	keys.SourceURI, keys.SourceTable = sourceURI.String(), namespace+".input"
+	keys.DestURI, keys.DestTable = uri, namespace+".keys_only"
+	keys.PostgresXminState = filepath.Join(t.TempDir(), "keys")
+	keys.PrimaryKeys, keys.SQLIncludeColumns = []string{"id"}, []string{"id"}
+	keys.IncrementalStrategy, keys.Yes = config.StrategyMerge, true
+	keys.NoLoadTimestamp, keys.NoRunID = true, true
+	require.NoError(t, New(keys).Run(ctx))
+	exec("UPDATE " + namespace + ".input SET label = 'third'")
+	require.NoError(t, New(keys).Run(ctx))
+	var ids []int32
+	require.NoError(t, db.QueryRow(ctx, "SELECT array_agg(id) FROM "+namespace+".keys_only").Scan(&ids))
+	require.Equal(t, []int32{1}, ids)
 }

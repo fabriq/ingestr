@@ -234,6 +234,15 @@ func TestBuildPredicateMergeSQLUsesPredicateForUpdateAndInsertMatch(t *testing.T
 	}
 }
 
+func TestBuildConflictAction(t *testing.T) {
+	if got := buildConflictAction(nil); got != "DO NOTHING" {
+		t.Fatalf("key-only conflict: %s", got)
+	}
+	if got := buildConflictAction([]string{"label"}); got != `DO UPDATE SET "label" = EXCLUDED."label"` {
+		t.Fatalf("conflict with data: %s", got)
+	}
+}
+
 func TestBuildMergeStagingSelectSkipsDedupForUniquePrimaryKeys(t *testing.T) {
 	columns := quoteColumns([]string{"id", "value"})
 	unique := buildMergeStagingSelect(`"staging"."events"`, `"id"`, columns, `"id"`, true)
