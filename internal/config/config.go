@@ -145,6 +145,8 @@ type IngestConfig struct {
 	DisablePreStaging               bool // Skip extract-time load-file staging for schema-inferred sources
 
 	SQLLimit          int
+	PostgresXminState string
+	SQLIncludeColumns []string
 	SQLExcludeColumns []string
 	Columns           string // Raw column overrides string (parsed by pipeline)
 	NoInference       bool   // Skip schema inference for unknown-schema sources and use Columns as the schema
@@ -264,6 +266,9 @@ func (c *IngestConfig) Validate() error {
 	}
 	if c.DestTable == "" {
 		c.DestTable = c.SourceTable
+	}
+	if err := c.ValidatePostgresXmin(); err != nil {
+		return err
 	}
 	if c.IntervalStart != nil && c.IntervalEnd != nil && !c.IntervalStart.Before(*c.IntervalEnd) {
 		return &ValidationError{

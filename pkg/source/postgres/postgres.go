@@ -33,6 +33,7 @@ type PostgresSource struct {
 	pool       *pgxpool.Pool
 	uri        string
 	snapshot   string
+	xmin       *XminRun
 	schemaFunc SchemaFunc
 	overrides  ColumnOverrides
 	loss       *numericguard.Loss
@@ -150,6 +151,11 @@ func (s *PostgresSource) GetTable(ctx context.Context, req source.TableRequest) 
 		return nil, fmt.Errorf("failed to get schema: %w", err)
 	}
 
+	if s.xmin != nil {
+		if err := s.xmin.project(tableSchema); err != nil {
+			return nil, err
+		}
+	}
 	pks, pksUnique := source.ResolvePrimaryKeys(req.PrimaryKeys, tableSchema.PrimaryKeys, true)
 
 	// Use user's strategy or default to replace
@@ -366,6 +372,20 @@ func (s *PostgresSource) readQuery(ctx context.Context, table string, columns []
 		config.Debug("[SOURCE] Connection acquired in %v", time.Since(startConn))
 
 		query := buildSelectQuery(table, columns, opts)
+		var horizon uint64
+		if s.xmin != nil {
+			tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				source.SendResult(ctx, results, source.RecordBatchResult{Err: fmt.Errorf("begin xmin snapshot: %w", err)})
+				return
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			query, horizon, err = s.xmin.selectQuery(ctx, tx, table, columns)
+			if err != nil {
+				source.SendResult(ctx, results, source.RecordBatchResult{Err: fmt.Errorf("prepare xmin read: %w", err)})
+				return
+			}
+		}
 
 		startQuery := time.Now()
 		rows, err := queryWithTextStrings(ctx, conn, query, columns)
@@ -400,6 +420,9 @@ func (s *PostgresSource) readQuery(ctx context.Context, table string, columns []
 			}
 		}
 
+		if s.xmin != nil {
+			s.xmin.completed.Store(horizon)
+		}
 		config.Debug("[SOURCE] Total: %d rows in %d batches, read time: %v", totalRows, batchNum, time.Since(startTotal))
 	}()
 

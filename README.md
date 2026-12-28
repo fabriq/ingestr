@@ -24,6 +24,9 @@ ingestr takes away the complexity of managing any backend or writing any code fo
 
 ## Installation
 
+This fork adds [a Nix package and PostgreSQL `xmin` merges into Snowflake](POSTGRES_XMIN.md).
+Use the fork's Nix build for these options. The installation methods below follow upstream releases.
+
 You can install `ingestr` using the install script:
 
 ```sh

@@ -51,6 +51,14 @@ func IngestCommand() *cli.Command {
 				Sources: cli.EnvVars("DESTINATION_TABLE", "INGESTR_DESTINATION_TABLE"),
 			},
 			&cli.StringFlag{
+				Name:  "postgres-xmin-state",
+				Usage: "Checkpoint file for a PostgreSQL xmin merge into Snowflake (requires --sql-include-columns)",
+			},
+			&cli.StringSliceFlag{
+				Name:  "sql-include-columns",
+				Usage: "Exact source columns for --postgres-xmin-state, including all primary keys",
+			},
+			&cli.StringFlag{
 				Name:    "incremental-key",
 				Usage:   "The incremental key from the table to be used for incremental strategies",
 				Sources: cli.EnvVars("INCREMENTAL_KEY", "INGESTR_INCREMENTAL_KEY"),
@@ -420,6 +428,11 @@ func configureIngest(c *cli.Command, cfg *config.IngestConfig) error {
 		return err
 	}
 	cfg.DestTable = c.String("dest-table")
+	cfg.PostgresXminState = c.String("postgres-xmin-state")
+	cfg.SQLIncludeColumns = c.StringSlice("sql-include-columns")
+	if c.IsSet("postgres-xmin-state") && strings.TrimSpace(cfg.PostgresXminState) == "" {
+		return fmt.Errorf("--postgres-xmin-state requires a checkpoint path")
+	}
 	cfg.IncrementalKey = c.String("incremental-key")
 	cfg.IncrementalPredicate = c.String("incremental-predicate")
 	cfg.IncrementalStrategy = config.IncrementalStrategy(c.String("incremental-strategy"))

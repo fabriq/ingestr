@@ -32,6 +32,7 @@ import (
 	"github.com/bruin-data/ingestr/pkg/schemaevolution"
 	"github.com/bruin-data/ingestr/pkg/schemainfer"
 	"github.com/bruin-data/ingestr/pkg/source"
+	"github.com/bruin-data/ingestr/pkg/source/postgres"
 	"github.com/bruin-data/ingestr/pkg/strategy"
 	"github.com/bruin-data/ingestr/pkg/tablename"
 	"github.com/bruin-data/ingestr/pkg/transformer"
@@ -125,6 +126,19 @@ func (p *Pipeline) Run(ctx context.Context) (retErr error) {
 	// and Close waits for it forever.
 	ctx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
+
+	var xmin *postgres.XminRun
+	if p.config.PostgresXminState != "" || len(p.config.SQLIncludeColumns) > 0 {
+		pg, ok := src.(*postgres.PostgresSource)
+		if !ok {
+			return fmt.Errorf("xmin requires the native PostgreSQL source")
+		}
+		xmin, err = pg.BeginXmin(p.config)
+		if err != nil {
+			return err
+		}
+		defer func() { retErr = errors.Join(retErr, xmin.Close()) }()
+	}
 
 	var postgresCDCIdentity source.ConnectorIdentity
 	if isPostgresCDCSource(p.config.SourceURI) {
@@ -1043,6 +1057,9 @@ func (p *Pipeline) Run(ctx context.Context) (retErr error) {
 	// destination that ignores ctx can return success on partial data.
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("ingestion cancelled: %w", err)
+	}
+	if xmin != nil {
+		return xmin.Commit()
 	}
 	if cdcStateManager != nil {
 		stateProvider, ok := src.(source.CDCStateProvider)
